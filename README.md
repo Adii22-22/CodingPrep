@@ -7,7 +7,7 @@ code execution, and Gemini-powered mock interviews.
 ## Features
 
 - Structured categories, topics, lessons, and coding problems
-- Monaco editor with Python, Java, and C support
+- Monaco editor with Python and Java support
 - Sample runs and asynchronous submissions through Celery
 - Progress tracking, saved code, and submission history
 - Gemini-powered mock interviews
@@ -30,7 +30,7 @@ CodingPrep/
 │   ├── config/              Django and Celery configuration
 │   ├── curriculum/          Curriculum models and API
 │   ├── engine/              Grading, sandboxing, and interviews
-│   ├── sandbox/             Python, Java, and C sandbox images
+│   ├── sandbox/             Python and Java sandbox images
 │   └── requirements.txt
 ├── frontend/
 │   ├── src/
@@ -115,7 +115,6 @@ The code runner requires these image names:
 ```bash
 docker build -t codingprep-sandbox-python backend/sandbox/python/
 docker build -t codingprep-sandbox-java backend/sandbox/java/
-docker build -t codingprep-sandbox-c backend/sandbox/c/
 ```
 
 ## Docker Compose
@@ -124,9 +123,29 @@ Copy `backend/.env.example` to `backend/.env` and set strong, deployment-safe
 values, including `DEBUG=False`, `ALLOWED_HOSTS`, database credentials, and
 `GEMINI_API_KEY`.
 
+**Build and start everything** (first run or after code/Dockerfile changes — builds app + sandbox images, runs migrations, and seeds problems if empty):
+
 ```bash
-docker compose --env-file backend/.env --profile sandbox build
+docker compose --env-file backend/.env up -d --build
+```
+
+**Start using already-built images** (fast, ~5–10s):
+
+```bash
 docker compose --env-file backend/.env up -d
+```
+
+**Stop and remove containers** (keeps PostgreSQL database data):
+
+```bash
+docker compose --env-file backend/.env down
+```
+
+**Pause / resume containers without removing them** (fastest restart, ~2–3s):
+
+```bash
+docker compose --env-file backend/.env stop
+docker compose --env-file backend/.env start
 ```
 
 The stack serves the frontend on `http://localhost`. For deployment details
@@ -199,9 +218,8 @@ VITE_API_URL=http://127.0.0.1:8000
 - Network-disabled sandbox containers
 - Temporary sandbox filesystem removed after each execution
 
-Java and C use problem-defined function signatures and type metadata. C is
-currently limited to scalar `int`, `long`, and `double` parameters and return
-values.
+Java uses problem-defined function signatures and type metadata (`int`, `long`,
+`double`, `boolean`, `string`, `int[]`, `long[]`, `double[]`, `string[]`).
 
 ## Testing and checks
 

@@ -25,7 +25,6 @@ class SubmissionAdmin(admin.ModelAdmin):
     search_fields = ("user__username", "problem__title")
     readonly_fields = (
         "runtime",
-        "memory",
         "stdout",
         "error_message",
         "created_at",

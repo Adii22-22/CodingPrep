@@ -1,15 +1,29 @@
-from rest_framework.views import APIView
-from rest_framework.response import Response
-from rest_framework import status
-from rest_framework.permissions import IsAuthenticated, AllowAny
-from rest_framework.throttling import UserRateThrottle
+import logging
+
+from celery.exceptions import TimeoutError as CeleryTimeoutError
 from django.shortcuts import get_object_or_404
+from rest_framework import status
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.throttling import UserRateThrottle
+from rest_framework.views import APIView
+
 from curriculum.models import Problem
-from .models import Submission, TestCase, SavedCode
-from .grader import run_submission
+from .ai_interviewer import (
+    AIInterviewerError,
+    generate_chat_response,
+    generate_interview_grade,
+    start_interview,
+)
+from .models import SavedCode, Submission, TestCase
 from .serializers import SampleTestCaseSerializer, SavedCodeSerializer
-from .ai_interviewer import start_interview, generate_chat_response, generate_interview_grade
-from .tasks import execute_submission
+from .tasks import execute_submission, run_sample_cases
+
+logger = logging.getLogger(__name__)
+
+
+import logging
+logger = logging.getLogger(__name__)
 
 
 class CodeExecutionThrottle(UserRateThrottle):
@@ -25,7 +39,7 @@ MAX_CODE_SIZE = 100 * 1024
 MAX_INTERVIEW_MESSAGE_SIZE = 10 * 1024
 MAX_INTERVIEW_HISTORY_ITEMS = 50
 MAX_INTERVIEW_TRANSCRIPT_SIZE = 50 * 1024
-SUPPORTED_LANGUAGES = {"python", "java", "c"}
+SUPPORTED_LANGUAGES = {"python", "java"}
 
 class SampleTestCasesView(APIView):
     """Return sample (visible) test cases for a given problem."""
@@ -79,8 +93,18 @@ class CodeRunView(APIView):
                 "stdout": "",
                 "error_message": "No sample test cases configured for this problem."
             })
+        try:
+            task = run_sample_cases.delay(language,code,problem.id)
+            result = task.get(timeout=25)
+        except CeleryTimeoutError:
+            return Response({"error":"Execution timed out."},status=status.HTTP_504_GATEWAY_TIMEOUT)
+        except Exception as exc:
+            logger.warning(f"error excecuting code {exc}")
+            return Response({
+                "error":"Task queue unavailable. Please try again later."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE
+            )
 
-        result = run_submission(language,code, problem, sample_cases)
 
         return Response({
             "status": result["status"],
@@ -92,8 +116,6 @@ class CodeRunView(APIView):
         })
 
 
-import logging
-logger = logging.getLogger(__name__)
 
 class CodeSubmitView(APIView):
     permission_classes = [IsAuthenticated]
@@ -123,18 +145,14 @@ class CodeSubmitView(APIView):
         problem = get_object_or_404(Problem, id=problem_id)
         user = request.user
 
-        # Create submission record
+        # Create submission record directly in RUNNING state and auto-save code
         submission = Submission.objects.create(
             user=user,
             problem=problem,
             code=code,
             language=language,
-            status='PENDING'
+            status="RUNNING",
         )
-
-        # Update status to RUNNING and auto-save code
-        submission.status = "RUNNING"
-        submission.save(update_fields=["status"])
 
         SavedCode.objects.update_or_create(
             user=user,
@@ -268,7 +286,9 @@ class InterviewStartView(APIView):
             "description": p.description,
             "difficulty": p.difficulty,
             "function_name": p.function_name,
-            "parameter_names": p.parameter_names
+            "parameter_names": p.parameter_names,
+            "parameter_types": p.parameter_types,
+            "return_type": p.return_type,
         } for p in problems]
         
         initial_message = start_interview(problems[0])
@@ -298,9 +318,18 @@ class InterviewChatView(APIView):
             return Response({"error": "Interview content is too large."}, status=status.HTTP_413_PAYLOAD_TOO_LARGE)
 
         problem = get_object_or_404(Problem, id=problem_id)
-        
-        response_text = generate_chat_response(problem, chat_history, current_code, new_message)
-        
+        language = request.data.get("language", "python")
+        if language not in SUPPORTED_LANGUAGES:
+            language = "python"
+
+        try:
+            response_text = generate_chat_response(
+                problem, chat_history, current_code, new_message, language=language
+            )
+        except AIInterviewerError as exc:
+            logger.warning(f"AI interviewer chat failed: {exc}")
+            return Response({"error": str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+
         return Response({"response": response_text})
 
 class InterviewNextProblemView(APIView):
@@ -327,5 +356,10 @@ class InterviewGradeView(APIView):
         if not isinstance(transcript, str) or len(transcript) > MAX_INTERVIEW_TRANSCRIPT_SIZE:
             return Response({"error": "Interview transcript is too large."}, status=status.HTTP_413_PAYLOAD_TOO_LARGE)
             
-        grade_text = generate_interview_grade(transcript)
+        try:
+            grade_text = generate_interview_grade(transcript)
+        except AIInterviewerError as exc:
+            logger.warning(f"AI interviewer grading failed: {exc}")
+            return Response({"error": str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+
         return Response({"grade_report": grade_text})

@@ -122,5 +122,3 @@ jobs:
       - name: Build Java sandbox image
         run: docker build -t codingprep-sandbox-java ./backend/sandbox/java
 
-      - name: Build C sandbox image
-        run: docker build -t codingprep-sandbox-c ./backend/sandbox/c

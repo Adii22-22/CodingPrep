@@ -1,4 +1,3 @@
-import os
 from decouple import config
 import google.generativeai as genai
 
@@ -6,6 +5,11 @@ import google.generativeai as genai
 api_key = config("GEMINI_API_KEY", default="")
 if api_key:
     genai.configure(api_key=api_key)
+
+
+class AIInterviewerError(Exception):
+    """Raised when the AI interviewer service is misconfigured or unreachable."""
+
 
 # The system prompt instructs Gemini on its persona
 SYSTEM_PROMPT = """
@@ -24,6 +28,7 @@ Your goals:
 Format your responses using Markdown. NEVER write the full solution for them.
 """
 
+
 def start_interview(problem):
     """
     Starts an interview by returning the first message from the AI.
@@ -34,46 +39,55 @@ def start_interview(problem):
         f"Before you write any code, can you tell me in your own words what your approach will be for solving this?"
     )
 
-def generate_chat_response(problem, chat_history, current_code, new_message):
+
+def generate_chat_response(problem, chat_history, current_code, new_message, language="python"):
     """
-    chat_history: list of dicts like [{"role": "user"|"model", "content": "..."}]
+    chat_history: list of prior turns like [{"role": "user"|"model", "content": "..."}]
     """
     if not api_key:
-        return " *Gemini API Key is missing. Please configure GEMINI_API_KEY in the backend .env file to enable the AI Interviewer.*"
+        raise AIInterviewerError(
+            "Gemini API Key is missing. Configure GEMINI_API_KEY in backend/.env to enable the AI Interviewer."
+        )
 
-    # Construct the model
+    params = ", ".join(problem.parameter_names or [])
+    problem_context = (
+        f"{SYSTEM_PROMPT}\n\n"
+        f"Current interview problem:\n"
+        f"- Title: {problem.title}\n"
+        f"- Difficulty: {problem.difficulty}\n"
+        f"- Required function: `{problem.function_name}({params})` -> `{problem.return_type}`\n"
+        f"- Description: {problem.description}\n"
+    )
+
     model = genai.GenerativeModel(
         model_name="gemini-2.5-flash",
-        system_instruction=SYSTEM_PROMPT
+        system_instruction=problem_context,
     )
-    
-    # Convert chat history to Gemini's expected format
+
     formatted_history = []
     for msg in chat_history:
-        # Gemini expects 'user' and 'model'
-        role = "user" if msg["role"] == "user" else "model"
-        formatted_history.append({"role": role, "parts": [msg["content"]]})
-        
-    # Start a chat session
+        role = "user" if msg.get("role") == "user" else "model"
+        formatted_history.append({"role": role, "parts": [msg.get("content", "")]})
+
     chat_session = model.start_chat(history=formatted_history)
-    
-    # Construct the next prompt, incorporating the user's current code
+
     prompt = f"User's message: {new_message}\n\n"
     if current_code and current_code.strip():
-        prompt += f"User's current code in editor:\n```python\n{current_code}\n```\n"
-        
+        prompt += f"User's current code in editor:\n```{language}\n{current_code}\n```\n"
+
     try:
         response = chat_session.send_message(prompt)
         return response.text
-    except Exception as e:
-        return f"Error communicating with AI: {str(e)}"
+    except Exception as exc:
+        raise AIInterviewerError(f"Error communicating with AI: {exc}") from exc
+
 
 def generate_interview_grade(transcript):
     """
     Takes the full interview transcript and generates a grade and feedback.
     """
     if not api_key:
-        return "*Gemini API Key is missing.*"
+        raise AIInterviewerError("Gemini API Key is missing.")
 
     grading_prompt = f"""
     You are an expert technical interviewer evaluating a candidate's performance across one or more coding problems.
@@ -88,11 +102,10 @@ def generate_interview_grade(transcript):
     Transcript:
     {transcript}
     """
-    
+
     try:
         model = genai.GenerativeModel("gemini-2.5-flash")
         response = model.generate_content(grading_prompt)
         return response.text
-    except Exception as e:
-        return f"Error generating grade: {str(e)}"
-
+    except Exception as exc:
+        raise AIInterviewerError(f"Error generating grade: {exc}") from exc

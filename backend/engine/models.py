@@ -34,7 +34,6 @@ class Submission(models.Model):
 
     LANGUAGE_CHOICES = [
         ('python', 'Python 3'),
-        ('c', 'C'),
         ('java', 'Java'),
     ]
 
@@ -50,8 +49,7 @@ class Submission(models.Model):
     passed_test_cases = models.IntegerField(default=0)
     total_test_cases = models.IntegerField(default=0)
     
-    runtime = models.FloatField(null=True, blank=True, help_text="Execution time in seconds.")
-    memory = models.IntegerField(null=True, blank=True, help_text="Memory usage in KB.")
+    runtime = models.FloatField(null=True, blank=True, help_text="Execution time in milliseconds.")
     
     stdout = models.TextField(blank=True, null=True, help_text="Standard output from the user's program execution.")
     error_message = models.TextField(blank=True, null=True, help_text="Stderr or stack trace if a runtime/compile error occurs.")

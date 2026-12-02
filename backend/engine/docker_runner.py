@@ -1,7 +1,12 @@
+import contextlib
+import functools
 import json
+import os
+import shutil
+import socket
 import subprocess
 import tempfile
-import os
+import time
 import uuid
 from dataclasses import dataclass
 
@@ -54,6 +59,52 @@ DOCKER_SECURITY_FLAGS = [
 
 CONTAINER_TIMEOUT_SECONDS = 20
 DOCKER_COMMAND_TIMEOUT_SECONDS = CONTAINER_TIMEOUT_SECONDS + 3  # buffer for container startup
+SANDBOX_CONTAINER_DIR = "/sandbox_tmp"
+
+
+@functools.lru_cache(maxsize=1)
+def _get_host_sandbox_dir() -> str | None:
+    """Resolve the host path backing SANDBOX_CONTAINER_DIR when running in a container."""
+    env_dir = os.environ.get("SANDBOX_HOST_DIR")
+    if env_dir:
+        return env_dir
+
+    if not os.path.isdir(SANDBOX_CONTAINER_DIR):
+        return None
+
+    try:
+        out = subprocess.check_output(
+            ["docker", "inspect", "--format", "{{json .Mounts}}", socket.gethostname()],
+            text=True,
+            timeout=5,
+        )
+        mounts = json.loads(out)
+        for mount in mounts:
+            if mount.get("Destination") == SANDBOX_CONTAINER_DIR and mount.get("Source"):
+                return mount["Source"]
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    return None
+
+
+@contextlib.contextmanager
+def _sandbox_workspace(run_id: str):
+    """Create a per-run workspace and yield (local_dir, host_mount_dir)."""
+    host_sandbox_dir = _get_host_sandbox_dir()
+    if host_sandbox_dir:
+        run_dir = tempfile.mkdtemp(prefix=f"submission_{run_id}_", dir=SANDBOX_CONTAINER_DIR)
+        try:
+            os.chmod(run_dir, 0o777)
+            host_base = host_sandbox_dir.rstrip("/\\")
+            host_run_dir = f"{host_base}/{os.path.basename(run_dir)}"
+            yield run_dir, host_run_dir
+        finally:
+            shutil.rmtree(run_dir, ignore_errors=True)
+    else:
+        with tempfile.TemporaryDirectory(prefix=f"submission_{run_id}") as tmpdir:
+            os.chmod(tmpdir, 0o777)
+            yield tmpdir, tmpdir
+
 
 def run_submission(language: str, source_code: str, stdin_data: str="") ->ExecutionResult:
     """
@@ -67,15 +118,14 @@ def run_submission(language: str, source_code: str, stdin_data: str="") ->Execut
     config = LANGUAGE_CONFIGS[language]
     run_id = uuid.uuid4().hex[:12]
 
-    with tempfile.TemporaryDirectory(prefix=f"submission_{run_id}") as tmpdir:
-        source_path = os.path.join(tmpdir,config["filename"])
-        with open(source_path,"w") as f:
+    with _sandbox_workspace(run_id) as (local_dir, host_dir):
+        source_path = os.path.join(local_dir, config["filename"])
+        with open(source_path, "w", encoding="utf-8") as f:
             f.write(source_code)
-        os.chmod(source_path,0o644)
+        os.chmod(source_path, 0o644)
 
-        volume_mount = f"{tmpdir}:/sandbox:rw"
+        volume_mount = f"{host_dir}:/sandbox:rw"
 
-        import time
         start = time.perf_counter()
 
         if config["needs_compile"]:
@@ -147,4 +197,11 @@ def _docker_run(image:str, volume_mount: str,cmd: list, stdin_data: str) -> _Doc
             stdout="",
             stderr=f"Execution timed out after {CONTAINER_TIMEOUT_SECONDS}s",
             timed_out=True,
+        )
+    except OSError as exc:
+        return _DockerRunResult(
+            returncode=-1,
+            stdout="",
+            stderr=f"Failed to invoke Docker: {exc}",
+            timed_out=False,
         )

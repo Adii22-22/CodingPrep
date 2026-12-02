@@ -61,3 +61,13 @@ def execute_submission(self, submission_id):
         submission.error_message = f"Task execution failed: {str(exc)[:500]}"
         submission.save()
         raise
+
+@shared_task
+def run_sample_cases(language,code,problem_id):
+    """
+    Executes a sample test cases
+    """
+    problem = Problem.objects.get(id=problem_id)
+    test_cases = problem.test_cases.filter(is_sample=True).order_by('order','id')
+
+    return run_submission(language,code,problem,test_cases)

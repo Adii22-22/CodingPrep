@@ -6,7 +6,6 @@ import { AuthContext } from "../context/AuthContext";
 const LANGUAGES = [
   { value: "python", label: "Python 3", icon: "🐍", editorLanguage: "python" },
   { value: "java", label: "Java", icon: "☕", editorLanguage: "java" },
-  { value: "c", label: "C", icon: "ⓒ", editorLanguage: "c" },
 ];
 
 function getStarterCode(problem, language) {
@@ -41,13 +40,6 @@ function getStarterCode(problem, language) {
     return `import java.util.*;\n\nclass Solution {\n    public static ${javaReturnType} ${fnName}(${params}) {\n        // Write your solution here\n        return ${defaultReturn};\n    }\n}\n`;
   }
 
-  if (language === "c") {
-    const cTypes = { int: "int", long: "long", double: "double" };
-    const params = parameterNames
-      .map((name, index) => `${cTypes[parameterTypes[index]] || "int"} ${name}`)
-      .join(", ");
-    return `#include <stdio.h>\n\n${returnType} ${fnName}(${params}) {\n    // Write your solution here\n    return 0;\n}\n`;
-  }
 
   const paramStr = parameterNames.join(", ");
   return `def ${fnName}(${paramStr}):\n    # Write your solution here\n    pass\n`;
@@ -70,6 +62,7 @@ export default function ProblemView({ problem }) {
   const rightPanelRef = useRef(null);
   const isDraggingV = useRef(false);
   const isDraggingH = useRef(false);
+  const hasEditedRef = useRef(false);
 
   const { user } = useContext(AuthContext);
 
@@ -81,6 +74,7 @@ export default function ProblemView({ problem }) {
       if (problem) {
         setResult(null);
         setActiveResultTab("testcases");
+        hasEditedRef.current = false;
 
         codeByLanguage.current = {};
         const defaultCode = getStarterCode(problem, "python");
@@ -126,7 +120,7 @@ export default function ProblemView({ problem }) {
 
   // ─── Debounced Auto-Save ───
   useEffect(() => {
-    if (!user || !problem || !code) return;
+    if (!user || !problem || !code || !hasEditedRef.current) return;
 
     const timerId = setTimeout(() => {
       saveCode(problem.id, code, language).catch(err => console.error("Auto-save failed", err));
@@ -611,7 +605,10 @@ export default function ProblemView({ problem }) {
             language={LANGUAGES.find((item) => item.value === language).editorLanguage}
             theme="vs-dark"
             value={code}
-            onChange={(val) => setCode(val || "")}
+            onChange={(val) => {
+              hasEditedRef.current = true;
+              setCode(val || "");
+            }}
             options={{
               fontSize: 14,
               fontFamily: "'Fira Code', 'Consolas', monospace",

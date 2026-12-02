@@ -4,3 +4,5 @@ __pycache__/
 *.pyc
 venv/
 *.egg-info/
+.sandbox_tmp/
+ASYNC_DEPLOYMENT.md

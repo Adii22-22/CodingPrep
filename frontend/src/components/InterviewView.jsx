@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import Editor from "@monaco-editor/react";
-import { startInterview, sendInterviewChat, getNextProblemPrompt, gradeInterview, runCode, submitCode } from "../api";
+import { startInterview, sendInterviewChat, getNextProblemPrompt, gradeInterview, runCode, submitCode, fetchSampleTestCases } from "../api";
 import AIChatWidget from "./AIChatWidget";
 import ReactMarkdown from "react-markdown";
 
@@ -121,6 +121,8 @@ export default function InterviewView({ level = "easy" }) {
   const [isLoading, setIsLoading] = useState(true);
   const [isAiTyping, setIsAiTyping] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
+  const [sampleCases, setSampleCases] = useState([]);
+  const [testResult, setTestResult] = useState(null);
   
   // Resizable Panel State
   const [leftPanelWidth, setLeftPanelWidth] = useState(45);
@@ -155,12 +157,21 @@ export default function InterviewView({ level = "easy" }) {
     return () => { isMounted = false; };
   }, [level, setupCodeEditor]);
 
+  useEffect(() => {
+    const activeProblem = problems[currentIndex];
+    if (!activeProblem) return;
+    fetchSampleTestCases(activeProblem.id)
+      .then(setSampleCases)
+      .catch(() => setSampleCases([]));
+  }, [problems, currentIndex]);
+
   const advanceToNextOrGrade = async (currentTranscript) => {
     if (currentIndex + 1 < problems.length) {
       const nextProb = problems[currentIndex + 1];
       setIsAiTyping(true);
       try {
         const res = await getNextProblemPrompt(nextProb.id);
+        setTestResult(null);
         setCurrentIndex(currentIndex + 1);
         setupCodeEditor(nextProb);
         setAiMessage(res.initial_message);
@@ -193,7 +204,7 @@ export default function InterviewView({ level = "easy" }) {
     let currentTranscript = fullTranscript + `User: ${msg}\n`;
     
     try {
-      const res = await sendInterviewChat(problems[currentIndex].id, updatedHistory, code, msg);
+      const res = await sendInterviewChat(problems[currentIndex].id, chatHistory, code, msg);
       let responseText = res.response;
       
       const shouldAdvance = responseText.includes("[[NEXT]]");
@@ -223,12 +234,13 @@ export default function InterviewView({ level = "easy" }) {
     try {
       const apiCall = isSubmit ? submitCode : runCode;
       const res = await apiCall(problems[currentIndex].id, code);
-      
+      setTestResult(res);
+
       const statusMsg = `Code Execution Result (${isSubmit ? 'Submit' : 'Run'}):\nStatus: ${res.status}\nPassed: ${res.passed_test_cases}/${res.total_test_cases}\nRuntime: ${res.runtime}ms\nOutput: ${res.stdout}\nError: ${res.error_message}`;
-      
+
       // Auto-send this to AI
       handleSendMessage(`[System: The user ran tests.]\n${statusMsg}`);
-      
+
     } catch (err) {
       alert("Failed to run code: " + err.message);
     } finally {
@@ -453,6 +465,62 @@ export default function InterviewView({ level = "easy" }) {
           <div style={{ color: "#ccc", fontSize: "15px", lineHeight: "1.8", whiteSpace: "pre-wrap" }}>
             {problem.description}
           </div>
+
+          {problem.return_type && (
+            <div style={{ marginTop: "18px", fontSize: "13px", color: "#888" }}>
+              Expected return type:{" "}
+              <code style={{ color: "#60a5fa", backgroundColor: "#141414", padding: "2px 8px", borderRadius: "4px" }}>
+                {problem.return_type}
+              </code>
+            </div>
+          )}
+
+          {sampleCases.length > 0 && (
+            <div style={{ marginTop: "24px" }}>
+              <div style={{ color: "#888", fontSize: "12px", textTransform: "uppercase", letterSpacing: "1px", marginBottom: "10px" }}>
+                Sample Test Cases
+              </div>
+              {sampleCases.map((tc, idx) => (
+                <div key={tc.id || idx} style={{ backgroundColor: "#141414", border: "1px solid #1e1e1e", borderRadius: "8px", padding: "12px 14px", marginBottom: "10px", fontSize: "13px" }}>
+                  {tc.input_data && typeof tc.input_data === "object" && Object.entries(tc.input_data).map(([k, v]) => (
+                    <div key={k} style={{ marginBottom: "4px" }}>
+                      <span style={{ color: "#777" }}>{k} = </span>
+                      <code style={{ color: "#22c55e" }}>{JSON.stringify(v)}</code>
+                    </div>
+                  ))}
+                  <div>
+                    <span style={{ color: "#777" }}>Output: </span>
+                    <code style={{ color: "#60a5fa" }}>{JSON.stringify(tc.expected_output)}</code>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {testResult && (
+            <div style={{
+              marginTop: "20px",
+              padding: "14px",
+              borderRadius: "8px",
+              backgroundColor: testResult.status === "ACCEPTED" ? "rgba(34,197,94,0.08)" : "rgba(239,68,68,0.08)",
+              border: `1px solid ${testResult.status === "ACCEPTED" ? "rgba(34,197,94,0.3)" : "rgba(239,68,68,0.3)"}`,
+              fontSize: "13px",
+            }}>
+              <div style={{ fontWeight: "700", color: testResult.status === "ACCEPTED" ? "#22c55e" : "#ef4444", marginBottom: "6px" }}>
+                {testResult.status} ({testResult.passed_test_cases}/{testResult.total_test_cases} passed, {testResult.runtime}ms)
+              </div>
+              {testResult.error_message && (
+                <pre style={{ margin: "6px 0 0", color: "#fca5a5", whiteSpace: "pre-wrap", fontSize: "12px" }}>
+                  {testResult.error_message}
+                </pre>
+              )}
+              {testResult.stdout && (
+                <pre style={{ margin: "6px 0 0", color: "#cbd5e1", whiteSpace: "pre-wrap", fontSize: "12px" }}>
+                  Stdout: {testResult.stdout}
+                </pre>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
